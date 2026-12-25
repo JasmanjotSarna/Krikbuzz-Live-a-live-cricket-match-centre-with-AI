@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import React, { useState } from 'react';
+import { Play, Square, Zap } from 'lucide-react';
 import { api } from '../api';
 
 interface AdminSimulatorProps {
@@ -22,58 +23,59 @@ export function AdminSimulator({
       await api.simulate(matchId, { action, intervalMs: ms });
       if (action === 'start') setRunning(true);
       if (action === 'stop') setRunning(false);
-      setStatusMsg(`Action "${action}" executed`);
+      setStatusMsg(`Simulator "${action}" executed`);
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : 'Simulator command failed');
     }
   }
 
   return (
-    <section className="card" aria-labelledby="admin-sim-heading">
-      <h2 id="admin-sim-heading">
-        <span>Admin Simulator</span>
-        <span className={`badge ${running ? 'badge-live' : 'badge-offline'}`}>
-          {running ? 'Running' : 'Stopped'}
+    <section className="side-module admin-module" aria-labelledby="admin-sim-heading">
+      <div className="side-module-head">
+        <h2 id="admin-sim-heading" className="section-title">
+          ADMIN SIMULATOR
+        </h2>
+        <span className={`status-pill ${running ? 'is-live' : 'is-offline'}`}>
+          {running ? 'ACTIVE' : 'STOPPED'}
         </span>
-      </h2>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-        <button type="button" className="btn btn-primary" onClick={() => void runAction('start', intervalMs)}>
-          Start
+      </div>
+
+      <div className="admin-btn-grid">
+        <button type="button" className="btn-accent" onClick={() => void runAction('start', intervalMs)}>
+          <Play size={14} />
+          <span>Start</span>
         </button>
-        <button type="button" className="btn btn-danger" onClick={() => void runAction('stop')}>
-          Stop
+        <button type="button" className="btn-danger-outline" onClick={() => void runAction('stop')}>
+          <Square size={14} />
+          <span>Stop</span>
         </button>
-        <button type="button" className="btn" onClick={() => void runAction('ball')}>
-          Bowl 1 Ball
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            const next = 1000;
-            setIntervalMs(next);
-            void runAction('speed', next);
-          }}
-        >
-          1s Speed
+        <button type="button" className="btn-outline" onClick={() => void runAction('ball')}>
+          <Zap size={14} />
+          <span>+1 Ball</span>
         </button>
         <button
           type="button"
-          className="btn"
+          className="btn-outline"
           onClick={() => {
-            const next = 2500;
-            setIntervalMs(next);
-            void runAction('speed', next);
+            setIntervalMs(1000);
+            void runAction('speed', 1000);
           }}
         >
-          2.5s Normal
+          1s Pace
+        </button>
+        <button
+          type="button"
+          className="btn-outline"
+          onClick={() => {
+            setIntervalMs(2500);
+            void runAction('speed', 2500);
+          }}
+        >
+          2.5s Pace
         </button>
       </div>
-      {statusMsg && (
-        <p style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: '0.5rem', marginBottom: 0 }}>
-          {statusMsg}
-        </p>
-      )}
+
+      {statusMsg && <p className="admin-status">{statusMsg}</p>}
     </section>
   );
 }
