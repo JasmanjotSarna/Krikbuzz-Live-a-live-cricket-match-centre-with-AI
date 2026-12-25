@@ -1,0 +1,25 @@
+# Architecture Decisions
+
+1. **Monotonic `seq` across infinite demo match loops (`generation` column)**
+   - **Context:** The `demo` match must run forever and reset when completed, while `seq` must remain strictly monotonic so reconnecting clients never see a decrease.
+   - **Decision:** `matches` stores `generation` (starts at 1) and `next_seq` (starts at 1). When a match finishes, `generation` increments and `current_innings` resets to `1`, while `next_seq` continues incrementing. `computeScore` and `computeMatchStats` filter balls by `match.generation`.
+
+2. **Transactional `seq` allocation via `SELECT ... FOR UPDATE`**
+   - **Context:** Concurrent or multi-instance ball writes must produce gapless, unique `(match_id, seq)` values.
+   - **Decision:** `recordBallAndBroadcast` locks the `matches` row inside a Postgres transaction (`SELECT * FROM matches WHERE id = $1 FOR UPDATE`), reads `next_seq`, increments it, and inserts the ball atomically.
+
+3. **Zero-dependency embedded Postgres (`@electric-sql/pglite`) fallback**
+   - **Context:** Automated tests and local development without Docker still need real PostgreSQL SQL semantics, transactions, `FOR UPDATE`, and `23505` unique constraint errors.
+   - **Decision:** `server/src/db.ts` uses `pg.Pool` whenever `DATABASE_URL` is provided and falls back to `@electric-sql/pglite` when `DATABASE_URL` is unset.
+
+4. **Single-instance vs multi-instance Pub/Sub & Simulator Leader Election**
+   - **Context:** `docker-compose.yml` runs two backend instances (`api-1`, `api-2`), while single-instance mode must work without Redis.
+   - **Decision:** `server/src/pubsub.ts` uses `ioredis` pub/sub (`match:<id>`) + `SET NX PX` lock (`simulator:demo:lock`) when `REDIS_URL` is set, and falls back to an in-process `EventEmitter` + local lock map when `REDIS_URL` is unset.
+
+5. **AI Grounding & Deterministic Fallbacks (`server/src/llm.ts`)**
+   - **Context:** Gemini API keys may be absent or calls may time out; AI must never invent match stats.
+   - **Decision:** Commentary uses a 3 s timeout and falls back to `deterministicCommentary`. Ask the Match uses deterministic handlers for common queries, passes only `CompactMatchStats` JSON to Gemini (6 s timeout), and runs `verifyNumbersGrounded` to reject any response containing numbers not present in the stats JSON.
+
+6. **1-indexed `over` in DB and Predictions**
+   - **Context:** Over predictions target Over 1, Over 2, ..., Over 20.
+   - **Decision:** `balls.over_num` and `predictions.over_num` are 1-indexed (`1..overs_per_innings`), while `computeScore` formats completed overs in standard cricket notation `O.B` (`Math.floor(legalBalls/6).legalBalls%6`).
