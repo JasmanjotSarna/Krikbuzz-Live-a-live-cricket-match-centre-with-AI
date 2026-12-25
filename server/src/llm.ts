@@ -104,7 +104,7 @@ export async function generateBallCommentary(
     JSON.stringify(input),
   ].join('\n');
 
-  const generated = await callGemini(apiKey, prompt, 3000);
+  const generated = await callGemini(apiKey, prompt, 5000);
   if (!generated) {
     return fallback;
   }

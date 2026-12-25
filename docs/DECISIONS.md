@@ -16,9 +16,9 @@
    - **Context:** `docker-compose.yml` runs two backend instances (`api-1`, `api-2`), while single-instance mode must work without Redis.
    - **Decision:** `server/src/pubsub.ts` uses `ioredis` pub/sub (`match:<id>`) + `SET NX PX` lock (`simulator:demo:lock`) when `REDIS_URL` is set, and falls back to an in-process `EventEmitter` + local lock map when `REDIS_URL` is unset.
 
-5. **AI Grounding & Deterministic Fallbacks (`server/src/llm.ts`)**
-   - **Context:** Gemini API keys may be absent or calls may time out; AI must never invent match stats.
-   - **Decision:** Commentary uses a 3 s timeout and falls back to `deterministicCommentary`. Ask the Match uses deterministic handlers for common queries, passes only `CompactMatchStats` JSON to Gemini (6 s timeout), and runs `verifyNumbersGrounded` to reject any response containing numbers not present in the stats JSON.
+5. **AI Grounding, Model Selection & Deterministic Fallbacks (`server/src/llm.ts`)**
+   - **Context:** `gemini-2.0-flash` returned `404 NotFound` on the Gemini v1beta endpoint; Gemini API keys may also be absent or calls may time out, and AI must never invent match stats.
+   - **Decision:** Use `gemini-flash-latest` on `generativelanguage.googleapis.com/v1beta`. Commentary runs asynchronously after ball broadcast with a 5 s timeout and falls back to `deterministicCommentary`. Ask the Match uses deterministic handlers for common queries, passes only `CompactMatchStats` JSON to Gemini (6 s timeout), and runs `verifyNumbersGrounded` to reject any response containing numbers not present in the stats JSON.
 
 6. **1-indexed `over` in DB and Predictions**
    - **Context:** Over predictions target Over 1, Over 2, ..., Over 20.
