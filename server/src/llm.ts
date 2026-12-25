@@ -234,6 +234,10 @@ function parseExplicitInnings(q: string): number | null {
   return null;
 }
 
+function plural(n: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : pluralForm}`;
+}
+
 export function deterministicAskAnswer(
   question: string,
   stats: CompactMatchStats
@@ -279,7 +283,7 @@ export function deterministicAskAnswer(
       const top = list[0];
       return {
         matched: true,
-        answer: `${top.name} is the top scorer in innings ${explicitInn} with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).`,
+        answer: `${top.name} is the top scorer in innings ${explicitInn} with ${plural(top.runs, 'run')} off ${plural(top.balls, 'ball')} (${plural(top.fours, 'four')}, ${plural(top.sixes, 'six', 'sixes')}).`,
       };
     }
 
@@ -308,7 +312,7 @@ export function deterministicAskAnswer(
     const top = list[0];
     return {
       matched: true,
-      answer: `${top.name} is the top scorer in the match with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).${leaderSentence}`,
+      answer: `${top.name} is the top scorer in the match with ${plural(top.runs, 'run')} off ${plural(top.balls, 'ball')} (${plural(top.fours, 'four')}, ${plural(top.sixes, 'six', 'sixes')}).${leaderSentence}`,
     };
   }
 

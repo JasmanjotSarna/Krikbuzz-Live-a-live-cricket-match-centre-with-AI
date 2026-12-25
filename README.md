@@ -2,6 +2,12 @@
 
 Real-time cricket match centre with AI commentary, grounded match Q&A, over-bucket predictions, moderated fan chat, and PWA offline support.
 
+## Live Deployment
+
+- **Public URL:** https://shimmering-contentment-production.up.railway.app
+- **Demo Fan Access:** Sign up for a new fan account directly in the UI (or via `POST /api/auth/signup`), which creates a `fan` role user immediately.
+- **Admin Access:** Log in with `ADMIN_EMAIL` (configured as `admin@krikbuzz.live` in Railway) and the `ADMIN_PASSWORD` set in the Railway service environment variables (admin credentials are seeded/synced on boot from env and never committed to the repository).
+
 ## Architecture Overview
 
 - **Backend (`/server`)**: Node 20 + TypeScript, Express, `ws` WebSocket hub, Postgres (`pg` with automatic PGlite fallback when `DATABASE_URL` is unset), Redis pub/sub (`ioredis` with in-memory fallback when `REDIS_URL` is unset), Zod validation, JWT + bcrypt auth, `web-push`, and Gemini Flash (`llm.ts`).
