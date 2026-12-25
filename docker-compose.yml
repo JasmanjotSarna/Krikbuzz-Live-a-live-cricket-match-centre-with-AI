@@ -28,7 +28,7 @@ services:
   api-1:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: Dockerfile
     environment:
       PORT: 3001
       NODE_ENV: production
@@ -52,7 +52,7 @@ services:
   api-2:
     build:
       context: .
-      dockerfile: server/Dockerfile
+      dockerfile: Dockerfile
     environment:
       PORT: 3002
       NODE_ENV: production
