@@ -73,6 +73,9 @@ export function App() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [chatSending, setChatSending] = useState(false);
 
+  // Mobile view tab
+  const [mobileTab, setMobileTab] = useState<'feed' | 'predict' | 'chat' | 'ask'>('feed');
+
   // Push notification state
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushMsg, setPushMsg] = useState<string | null>(null);
@@ -257,6 +260,20 @@ export function App() {
   const genBalls = balls.filter((b) => b.generation === currentGeneration);
   const currentInnings = match?.current_innings || 1;
   const score = computeClientScore(genBalls, currentInnings);
+  const oversLimit = match?.overs_per_innings || 20;
+  const ballsRemaining = Math.max(0, oversLimit * 6 - score.legalBalls);
+  const runsNeeded =
+    currentInnings === 2 && match?.target_runs !== null && match?.target_runs !== undefined
+      ? Math.max(0, match.target_runs - score.runs)
+      : null;
+  const requiredRunRate =
+    runsNeeded !== null && ballsRemaining > 0
+      ? Number((runsNeeded / (ballsRemaining / 6)).toFixed(2))
+      : null;
+  const chasePercent =
+    currentInnings === 2 && match?.target_runs
+      ? Math.min(100, Math.round((score.runs / match.target_runs) * 100))
+      : null;
   const nextPredictOver =
     score.legalBalls % 6 === 0 && score.legalBalls > 0
       ? score.currentOverNumber + 1
@@ -332,6 +349,7 @@ export function App() {
         <div className="brand">
           <span aria-hidden="true">🏏</span>
           <span>Krikbuzz Live</span>
+          <span className="brand-pill">AI Match Centre</span>
         </div>
         <div className="topbar-actions">
           <span
@@ -344,7 +362,8 @@ export function App() {
             }`}
             role="status"
           >
-            {connState === 'live' ? '● Live' : connState === 'reconnecting' ? '↻ Reconnecting' : '✕ Offline'}
+            {connState === 'live' && <span className="live-dot" aria-hidden="true" />}
+            {connState === 'live' ? 'Live' : connState === 'reconnecting' ? '↻ Reconnecting' : '✕ Offline'}
           </span>
           <button
             type="button"
@@ -399,28 +418,51 @@ export function App() {
         <main className="grid-layout">
           <div>
             {/* Live Scoreboard */}
-            <section className="card" aria-labelledby="scoreboard-heading" aria-live="polite">
+            <section className="card card-hero" aria-labelledby="scoreboard-heading" aria-live="polite">
               <h2 id="scoreboard-heading">
-                <span>{match?.title || 'Live Match'}</span>
-                <span style={{ fontSize: '0.8rem', color: 'var(--muted)' }}>
-                  Innings {currentInnings}
+                <span className="match-teams">
+                  <span>{match?.team_a || 'Team A'}</span>
+                  <span className="vs-pill">VS</span>
+                  <span>{match?.team_b || 'Team B'}</span>
                 </span>
+                <span className="stat-pill">Innings {currentInnings}</span>
               </h2>
 
               <div className="scoreboard-hero">
                 <div className="score-big">
-                  {score.runs}/{score.wickets}{' '}
-                  <span style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--muted)' }}>
-                    ({score.overs} ov)
-                  </span>
+                  {score.runs}/{score.wickets}
+                  <span className="score-overs">({score.overs} ov)</span>
                 </div>
-                <div className="score-meta">
-                  RR: <strong>{score.runRate}</strong>
+                <div className="stat-pills">
+                  <span className="stat-pill">
+                    CRR <strong>{score.runRate}</strong>
+                  </span>
                   {match?.target_runs ? (
-                    <span> · Target: <strong>{match.target_runs}</strong></span>
+                    <span className="stat-pill">
+                      Target <strong>{match.target_runs}</strong>
+                    </span>
+                  ) : null}
+                  {requiredRunRate !== null ? (
+                    <span className="stat-pill">
+                      RRR <strong>{requiredRunRate}</strong>
+                    </span>
                   ) : null}
                 </div>
               </div>
+
+              {chasePercent !== null && runsNeeded !== null && (
+                <div className="chase-bar-wrap">
+                  <div className="chase-bar-label">
+                    <span>Chase Progress</span>
+                    <span>
+                      Need <strong>{runsNeeded}</strong> off <strong>{ballsRemaining}</strong> balls
+                    </span>
+                  </div>
+                  <div className="chase-bar-track">
+                    <div className="chase-bar-fill" style={{ width: `${chasePercent}%` }} />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
@@ -445,7 +487,7 @@ export function App() {
               </div>
 
               <div className="stats-grid">
-                <div>
+                <div className="table-panel">
                   <table className="mini-table" aria-label="Batters">
                     <thead>
                       <tr>
@@ -460,9 +502,9 @@ export function App() {
                         <tr key={bt.name}>
                           <td>
                             {bt.name}
-                            {bt.out ? ' (out)' : '*'}
+                            {bt.out ? ' (out)' : ' 🏏'}
                           </td>
-                          <td>{bt.runs}</td>
+                          <td><strong>{bt.runs}</strong></td>
                           <td>{bt.balls}</td>
                           <td>{bt.strikeRate}</td>
                         </tr>
@@ -471,7 +513,7 @@ export function App() {
                   </table>
                 </div>
 
-                <div>
+                <div className="table-panel">
                   <table className="mini-table" aria-label="Bowlers">
                     <thead>
                       <tr>
@@ -487,7 +529,7 @@ export function App() {
                           <td>{bw.name}</td>
                           <td>{bw.overs}</td>
                           <td>{bw.runs}</td>
-                          <td>{bw.wickets}</td>
+                          <td><strong>{bw.wickets}</strong></td>
                         </tr>
                       ))}
                     </tbody>
@@ -507,9 +549,40 @@ export function App() {
               ))}
             </section>
 
+            {/* Mobile section tabs */}
+            <nav className="mobile-tabs" role="tablist" aria-label="Match sections">
+              {(
+                [
+                  ['feed', 'Commentary'],
+                  ['predict', 'Predict & Rank'],
+                  ['ask', 'Ask AI'],
+                  ['chat', 'Fan Chat'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={mobileTab === key}
+                  className="tab-btn"
+                  onClick={() => setMobileTab(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
             {/* Ball-by-ball feed */}
-            <section className="card" aria-labelledby="feed-heading">
-              <h2 id="feed-heading">Ball-by-Ball Commentary</h2>
+            <section
+              className={`card ${mobileTab !== 'feed' ? 'mobile-panel-hidden' : ''}`}
+              aria-labelledby="feed-heading"
+            >
+              <h2 id="feed-heading">
+                <span>Ball-by-Ball Commentary</span>
+                <span style={{ fontSize: '0.75rem', color: 'var(--muted)' }}>
+                  {genBalls.length} balls
+                </span>
+              </h2>
               <div className="ball-list" aria-live="polite">
                 {genBalls.length === 0 ? (
                   <p style={{ color: 'var(--muted)', fontSize: '0.88rem', margin: 0 }}>
@@ -521,11 +594,21 @@ export function App() {
                     .slice(0, 40)
                     .map((b) => {
                       const chip = formatBallChip(b);
+                      const itemTone = b.wicket
+                        ? 'ball-item-w'
+                        : b.runs_bat === 6
+                          ? 'ball-item-6'
+                          : b.runs_bat === 4
+                            ? 'ball-item-4'
+                            : '';
                       return (
-                        <article key={b.seq} className="ball-item">
+                        <article key={b.seq} className={`ball-item ${itemTone}`}>
                           <div className="ball-header">
                             <span>
-                              {b.over - 1}.{b.ball_in_over} · {b.bowler} to {b.batter}
+                              <span className="over-tag">
+                                {b.over - 1}.{b.ball_in_over}
+                              </span>
+                              {b.bowler} to {b.batter}
                             </span>
                             <span className={chip.cls}>{chip.label}</span>
                           </div>
@@ -554,50 +637,88 @@ export function App() {
             )}
 
             {/* Over Predictions */}
-            <section className="card" aria-labelledby="predict-heading">
-              <h2 id="predict-heading">
-                <span>Predict Over {nextPredictOver}</span>
-                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
-                  Inn {currentInnings}
-                </span>
-              </h2>
-              <p style={{ fontSize: '0.83rem', color: 'var(--muted)', margin: '0 0 0.5rem 0' }}>
-                Exact bucket = 10 pts · Adjacent = 3 pts. Locks on the 1st ball of the over.
-              </p>
-              <div className="bucket-grid">
-                {(['0-5', '6-10', '11+'] as Bucket[]).map((bucket) => {
-                  const chosen = predictedOvers[predictKey] === bucket;
-                  return (
-                    <button
-                      key={bucket}
-                      type="button"
-                      className={`btn ${chosen ? 'btn-primary' : ''}`}
-                      disabled={isPredictLocked || Boolean(predictedOvers[predictKey])}
-                      onClick={() => void handlePredict(bucket)}
-                    >
-                      {bucket} runs
-                    </button>
-                  );
-                })}
-              </div>
-              {isPredictLocked && !predictedOvers[predictKey] && (
-                <p style={{ fontSize: '0.8rem', color: 'var(--warn)', marginTop: '0.45rem', marginBottom: 0 }}>
-                  Over {nextPredictOver} is locked.
+            <div className={mobileTab !== 'predict' ? 'mobile-panel-hidden' : ''}>
+              <section className="card" aria-labelledby="predict-heading">
+                <h2 id="predict-heading">
+                  <span>Predict Over {nextPredictOver}</span>
+                  <span className="stat-pill">Inn {currentInnings}</span>
+                </h2>
+                <p style={{ fontSize: '0.83rem', color: 'var(--muted)', margin: '0 0 0.5rem 0' }}>
+                  Exact bucket = 10 pts · Adjacent = 3 pts. Locks on the 1st ball of the over.
                 </p>
-              )}
-              {predStatus && <p className="success-text">{predStatus}</p>}
-              {predError && (
-                <p className="error-text" role="alert">
-                  {predError}
-                </p>
-              )}
-            </section>
+                <div className="bucket-grid">
+                  {(['0-5', '6-10', '11+'] as Bucket[]).map((bucket) => {
+                    const chosen = predictedOvers[predictKey] === bucket;
+                    return (
+                      <button
+                        key={bucket}
+                        type="button"
+                        className={`btn ${chosen ? 'btn-primary' : ''}`}
+                        disabled={isPredictLocked || Boolean(predictedOvers[predictKey])}
+                        onClick={() => void handlePredict(bucket)}
+                      >
+                        {bucket} runs
+                      </button>
+                    );
+                  })}
+                </div>
+                {isPredictLocked && !predictedOvers[predictKey] && (
+                  <p style={{ fontSize: '0.8rem', color: 'var(--warn)', marginTop: '0.45rem', marginBottom: 0 }}>
+                    Over {nextPredictOver} is locked.
+                  </p>
+                )}
+                {predStatus && <p className="success-text">{predStatus}</p>}
+                {predError && (
+                  <p className="error-text" role="alert">
+                    {predError}
+                  </p>
+                )}
+              </section>
+
+              {/* Leaderboard */}
+              <section className="card" aria-labelledby="lb-heading">
+                <h2 id="lb-heading">Prediction Leaderboard</h2>
+                {leaderboard.length === 0 ? (
+                  <p style={{ color: 'var(--muted)', fontSize: '0.84rem', margin: 0 }}>
+                    No scored predictions yet.
+                  </p>
+                ) : (
+                  <table className="mini-table" aria-label="Leaderboard">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Fan</th>
+                        <th>Pts</th>
+                        <th>Picks</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {leaderboard.map((entry, idx) => (
+                        <tr key={entry.user_id}>
+                          <td>{idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}</td>
+                          <td>{entry.name}</td>
+                          <td>
+                            <strong>{entry.total_points}</strong>
+                          </td>
+                          <td>{entry.predictions_count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </section>
+            </div>
 
             {/* Ask the Match */}
-            <AskMatch matchId={matchId} />
+            <div className={mobileTab !== 'ask' ? 'mobile-panel-hidden' : ''}>
+              <AskMatch matchId={matchId} />
+            </div>
 
             {/* Fan Chat */}
-            <section className="card" aria-labelledby="chat-heading">
+            <section
+              className={`card ${mobileTab !== 'chat' ? 'mobile-panel-hidden' : ''}`}
+              aria-labelledby="chat-heading"
+            >
               <h2 id="chat-heading">Fan Chat</h2>
               <div className="chat-list" aria-live="polite">
                 {chatMessages.length === 0 ? (
@@ -607,7 +728,7 @@ export function App() {
                 ) : (
                   chatMessages.map((m) => (
                     <div key={m.id} className="chat-msg">
-                      <strong>{m.user_name}:</strong> {m.text}
+                      <strong style={{ color: '#7dd3fc' }}>{m.user_name}:</strong> {m.text}
                     </div>
                   ))
                 )}
@@ -633,39 +754,6 @@ export function App() {
                 <p className="error-text" role="alert">
                   {chatError}
                 </p>
-              )}
-            </section>
-
-            {/* Leaderboard */}
-            <section className="card" aria-labelledby="lb-heading">
-              <h2 id="lb-heading">Prediction Leaderboard</h2>
-              {leaderboard.length === 0 ? (
-                <p style={{ color: 'var(--muted)', fontSize: '0.84rem', margin: 0 }}>
-                  No scored predictions yet.
-                </p>
-              ) : (
-                <table className="mini-table" aria-label="Leaderboard">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>Fan</th>
-                      <th>Pts</th>
-                      <th>Picks</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {leaderboard.map((entry, idx) => (
-                      <tr key={entry.user_id}>
-                        <td>{idx + 1}</td>
-                        <td>{entry.name}</td>
-                        <td>
-                          <strong>{entry.total_points}</strong>
-                        </td>
-                        <td>{entry.predictions_count}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               )}
             </section>
           </div>
