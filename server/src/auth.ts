@@ -89,13 +89,14 @@ export async function seedAdmin(
     'SELECT id, role FROM users WHERE email = $1',
     [normalized]
   );
+  const passwordHash = await hashPassword(password);
   if (existing.rows.length > 0) {
-    if (existing.rows[0].role !== 'admin') {
-      await db.query("UPDATE users SET role = 'admin' WHERE id = $1", [existing.rows[0].id]);
-    }
+    await db.query(
+      "UPDATE users SET password_hash = $1, role = 'admin' WHERE id = $2",
+      [passwordHash, existing.rows[0].id]
+    );
     return;
   }
-  const passwordHash = await hashPassword(password);
   await db.query(
     `INSERT INTO users (id, email, password_hash, name, role)
      VALUES ($1, $2, $3, $4, 'admin')`,

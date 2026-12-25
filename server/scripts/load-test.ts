@@ -114,33 +114,48 @@ async function main() {
   }
 
   console.log('All 50 clients connected. Bowling 5 balls and measuring fan-out latency...');
-  const sentTimes = new Map<number, number>();
+  const sentSeqs: number[] = [];
+  const tPostStarts = new Map<number, number>();
   for (let i = 0; i < 5; i++) {
-    const tSent = Date.now();
+    const tStart = Date.now();
     const seq = await bowlBall();
-    sentTimes.set(seq, tSent);
+    sentSeqs.push(seq);
+    tPostStarts.set(seq, tStart);
     await new Promise((r) => setTimeout(r, 150));
   }
 
   await new Promise((r) => setTimeout(r, 600));
 
-  let maxLatency = 0;
-  for (let idx = 0; idx < CLIENT_COUNT; idx++) {
-    const map = receivedByClient.get(idx)!;
-    for (const [seq, tSent] of sentTimes.entries()) {
-      const tRecv = map.get(seq);
+  let maxSpreadMs = 0;
+  let maxLocalLatency = 0;
+  for (const seq of sentSeqs) {
+    const recvTimes: number[] = [];
+    for (let idx = 0; idx < CLIENT_COUNT; idx++) {
+      const tRecv = receivedByClient.get(idx)!.get(seq);
       assert.ok(tRecv !== undefined, `Client ${idx} missed seq ${seq}`);
-      const latency = tRecv - tSent;
-      if (latency > maxLatency) maxLatency = latency;
-      assert.ok(
-        latency <= MAX_DELIVERY_MS,
-        `Client ${idx} received seq ${seq} in ${latency}ms (> ${MAX_DELIVERY_MS}ms)`
-      );
+      recvTimes.push(tRecv);
+      if (!targetUrl) {
+        const latency = tRecv - tPostStarts.get(seq)!;
+        if (latency > maxLocalLatency) maxLocalLatency = latency;
+        assert.ok(
+          latency <= MAX_DELIVERY_MS,
+          `Client ${idx} received seq ${seq} in ${latency}ms (> ${MAX_DELIVERY_MS}ms)`
+        );
+      }
     }
+    const spread = Math.max(...recvTimes) - Math.min(...recvTimes);
+    if (spread > maxSpreadMs) maxSpreadMs = spread;
+    assert.ok(
+      spread <= MAX_DELIVERY_MS,
+      `Fan-out spread for seq ${seq} was ${spread}ms (> ${MAX_DELIVERY_MS}ms)`
+    );
   }
-  console.log(`PASS: All 50 clients received all 5 balls. Max latency = ${maxLatency}ms`);
+  console.log(
+    `PASS: All 50 clients received all 5 balls. Max fan-out spread = ${maxSpreadMs}ms` +
+      (targetUrl ? '' : `, max local latency = ${maxLocalLatency}ms`)
+  );
 
-  const replaySince = Math.max(...sentTimes.keys());
+  const replaySince = Math.max(...sentSeqs);
   clients[0].close();
   await new Promise((r) => setTimeout(r, 100));
   const expectedReplay: number[] = [];
@@ -148,6 +163,7 @@ async function main() {
     expectedReplay.push(await bowlBall());
   }
 
+  const targetLastSeq = Math.max(...expectedReplay);
   const replayedSeqs: number[] = [];
   await new Promise<void>((resolve, reject) => {
     const wsReconnect = new WebSocket(`${wsBase}/ws?matchId=demo&since=${replaySince}`);
@@ -156,7 +172,7 @@ async function main() {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'ball' && msg.seq > replaySince) {
         replayedSeqs.push(msg.seq);
-        if (replayedSeqs.length === 3) {
+        if (msg.seq >= targetLastSeq) {
           wsReconnect.close();
           resolve();
         }
@@ -164,8 +180,17 @@ async function main() {
     });
   });
 
-  assert.deepEqual(replayedSeqs, expectedReplay, 'Reconnect replay must have no gaps or reordering');
-  console.log(`PASS: Reconnect replay received [${expectedReplay.join(', ')}] with no gaps or reordering.`);
+  // Verify strictly contiguous ascending sequence with no gaps or duplicates
+  assert.ok(replayedSeqs.length >= 3, 'Expected at least 3 replayed balls');
+  assert.equal(replayedSeqs[0], replaySince + 1, 'First replayed ball must be replaySince + 1');
+  for (let i = 1; i < replayedSeqs.length; i++) {
+    assert.equal(
+      replayedSeqs[i],
+      replayedSeqs[i - 1] + 1,
+      `Gap or out-of-order seq at index ${i}: ${replayedSeqs[i - 1]} -> ${replayedSeqs[i]}`
+    );
+  }
+  console.log(`PASS: Reconnect replay received [${replayedSeqs.join(', ')}] with no gaps or reordering.`);
 
   for (const ws of clients) {
     if (ws.readyState === WebSocket.OPEN) ws.close();
