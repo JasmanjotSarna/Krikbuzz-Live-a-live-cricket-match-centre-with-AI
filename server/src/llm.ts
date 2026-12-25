@@ -10,46 +10,61 @@ export interface ScoreSnapshot {
   innings: number;
 }
 
-const GEMINI_ENDPOINT =
-  'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent';
+const GEMINI_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash-lite',
+];
 
 async function callGemini(
   apiKey: string,
   prompt: string,
   timeoutMs: number
 ): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: controller.signal,
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 256,
-        },
-      }),
-    });
-    if (!res.ok) {
-      logger.warn('Gemini API non-OK response', { status: res.status });
-      return null;
+  const deadline = Date.now() + timeoutMs;
+
+  for (const model of GEMINI_MODELS) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 200) break;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 256,
+          },
+        }),
+      });
+      if (!res.ok) {
+        logger.warn('Gemini API non-OK response', { model, status: res.status });
+        if (res.status === 404 || res.status === 429) {
+          continue; // Try next flash-lite model
+        }
+        return null;
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+    } catch (err) {
+      logger.warn('Gemini API call failed or timed out', {
+        model,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      clearTimeout(timer);
     }
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return text || null;
-  } catch (err) {
-    logger.warn('Gemini API call failed or timed out', {
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return null;
-  } finally {
-    clearTimeout(timer);
   }
+  return null;
 }
 
 export function deterministicCommentary(ball: Ball, snapshot: ScoreSnapshot): string {
