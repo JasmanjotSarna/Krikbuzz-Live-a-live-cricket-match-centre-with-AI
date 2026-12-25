@@ -20,6 +20,10 @@
    - **Context:** `gemini-2.0-flash` returned `404 NotFound` and `gemini-flash-latest` hit a 20 RPD free-tier cap; Gemini API keys may also be absent or calls may time out, and AI must never invent match stats.
    - **Decision:** Try Flash Lite models in order (`gemini-flash-lite-latest`, `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite`) on `generativelanguage.googleapis.com/v1beta`, failing over on 404/429. Commentary runs asynchronously after ball broadcast with a 5 s timeout and falls back to `deterministicCommentary`. Ask the Match uses deterministic handlers for common queries, passes only `CompactMatchStats` JSON to Gemini (6 s timeout), and runs `verifyNumbersGrounded` to reject any response containing numbers not present in the stats JSON.
 
-6. **1-indexed `over` in DB and Predictions**
+6. **Watcher-Gated AI Commentary & 60 s Circuit Breaker (`server/src/wsHub.ts`, `server/src/llm.ts`)**
+   - **Context:** The 24/7 simulator bowls every 2.5 s, which quickly exhausts free-tier Gemini daily quotas if LLM commentary is generated when nobody is watching.
+   - **Decision:** Before calling Gemini for ball commentary, the server checks connected WebSocket watchers across all instances (`match:<id>:clients:<instanceId>` keys with 15 s TTL in Redis, or local hub count without Redis). Unwatched balls store deterministic template commentary immediately so `GET /balls` and replay remain complete. On any `429`, an in-process circuit breaker pauses Gemini calls for 60 s. *Trade-off:* balls bowled with zero connected watchers get template lines.
+
+7. **1-indexed `over` in DB and Predictions**
    - **Context:** Over predictions target Over 1, Over 2, ..., Over 20.
    - **Decision:** `balls.over_num` and `predictions.over_num` are 1-indexed (`1..overs_per_innings`), while `computeScore` formats completed overs in standard cricket notation `O.B` (`Math.floor(legalBalls/6).legalBalls%6`).

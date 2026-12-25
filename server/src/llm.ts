@@ -16,11 +16,26 @@ const GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
 ];
 
+const CIRCUIT_BREAKER_MS = 60_000;
+let rateLimitedUntil = 0;
+
+export function resetGeminiCircuitBreaker() {
+  rateLimitedUntil = 0;
+}
+
+export function isGeminiCircuitOpen(now = Date.now()): boolean {
+  return now < rateLimitedUntil;
+}
+
 async function callGemini(
   apiKey: string,
   prompt: string,
   timeoutMs: number
 ): Promise<string | null> {
+  if (isGeminiCircuitOpen()) {
+    return null;
+  }
+
   const deadline = Date.now() + timeoutMs;
 
   for (const model of GEMINI_MODELS) {
@@ -45,7 +60,12 @@ async function callGemini(
       });
       if (!res.ok) {
         logger.warn('Gemini API non-OK response', { model, status: res.status });
-        if (res.status === 404 || res.status === 429) {
+        if (res.status === 429) {
+          rateLimitedUntil = Date.now() + CIRCUIT_BREAKER_MS;
+          logger.warn('Gemini 429 circuit breaker opened for 60s');
+          return null;
+        }
+        if (res.status === 404) {
           continue; // Try next flash-lite model
         }
         return null;
@@ -93,11 +113,12 @@ export function deterministicCommentary(ball: Ball, snapshot: ScoreSnapshot): st
 export async function generateBallCommentary(
   apiKey: string | undefined,
   ball: Ball,
-  snapshot: ScoreSnapshot
-): Promise<string> {
+  snapshot: ScoreSnapshot,
+  hasWatchers = true
+): Promise<{ text: string; mode: 'ai' | 'template' }> {
   const fallback = deterministicCommentary(ball, snapshot);
-  if (!apiKey) {
-    return fallback;
+  if (!apiKey || !hasWatchers || isGeminiCircuitOpen()) {
+    return { text: fallback, mode: 'template' };
   }
 
   const input = {
@@ -121,9 +142,9 @@ export async function generateBallCommentary(
 
   const generated = await callGemini(apiKey, prompt, 5000);
   if (!generated) {
-    return fallback;
+    return { text: fallback, mode: 'template' };
   }
-  return generated.replace(/\s+/g, ' ').slice(0, 240);
+  return { text: generated.replace(/\s+/g, ' ').slice(0, 240), mode: 'ai' };
 }
 
 export async function moderateChatMessage(
@@ -203,12 +224,24 @@ export function verifyNumbersGrounded(answer: string, stats: CompactMatchStats):
 
 const REFUSAL_MSG = "I can only answer from this match's recorded data.";
 
+function parseExplicitInnings(q: string): number | null {
+  if (/\b(1st|first)\s*innings|\binnings\s*1\b|\bbatting\s*first\b/i.test(q)) {
+    return 1;
+  }
+  if (/\b(2nd|second)\s*innings|\binnings\s*2\b|\bchasing\s*(side|team|innings)?\b/i.test(q)) {
+    return 2;
+  }
+  return null;
+}
+
 export function deterministicAskAnswer(
   question: string,
   stats: CompactMatchStats
 ): { matched: boolean; answer: string } {
   const q = question.toLowerCase();
+  const explicitInn = parseExplicitInnings(q);
   const currentInn =
+    (explicitInn ? stats.innings.find((i) => i.innings === explicitInn) : undefined) ||
     stats.innings.find((i) => i.innings === stats.currentInnings) ||
     stats.innings[stats.innings.length - 1];
 
@@ -221,37 +254,117 @@ export function deterministicAskAnswer(
     return { matched: true, answer: REFUSAL_MSG };
   }
 
-  if (!currentInn || (currentInn.overs === '0.0' && currentInn.runs === 0 && currentInn.topScorers.length === 0)) {
+  if (explicitInn && !stats.innings.some((i) => i.innings === explicitInn)) {
+    return { matched: true, answer: `Innings ${explicitInn} has not started yet.` };
+  }
+
+  if (!currentInn || (currentInn.overs === '0.0' && currentInn.runs === 0 && stats.matchTopScorers.length === 0)) {
     return { matched: true, answer: 'No balls have been recorded yet in this match.' };
   }
 
+  // Top scorer: match-wide by default, or specific innings if explicitly requested
   if (/\b(top\s*scorer|highest\s*scorer|most\s*runs|leading\s*scorer)\b/i.test(q)) {
-    const top = currentInn.topScorers[0];
-    if (!top) return { matched: true, answer: REFUSAL_MSG };
+    if (explicitInn) {
+      const list = currentInn.topScorers;
+      if (list.length === 0) return { matched: true, answer: REFUSAL_MSG };
+      const topRuns = list[0].runs;
+      const tied = list.filter((b) => b.runs === topRuns);
+      if (tied.length > 1) {
+        const names = tied.map((b) => `${b.name} (${b.runs} runs off ${b.balls} balls)`).join(' and ');
+        return {
+          matched: true,
+          answer: `${names} are tied as top scorers in innings ${explicitInn} with ${topRuns} runs.`,
+        };
+      }
+      const top = list[0];
+      return {
+        matched: true,
+        answer: `${top.name} is the top scorer in innings ${explicitInn} with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).`,
+      };
+    }
+
+    const list = stats.matchTopScorers;
+    if (list.length === 0) return { matched: true, answer: REFUSAL_MSG };
+    const topRuns = list[0].runs;
+    const tied = list.filter((b) => b.runs === topRuns);
+
+    const innLeaders = stats.innings
+      .filter((i) => i.topScorers.length > 0)
+      .map((i) => {
+        const l = i.topScorers[0];
+        return `Innings ${i.innings}: ${l.name} ${l.runs}${l.out ? '' : '*'}`;
+      })
+      .join('. ');
+    const leaderSentence = innLeaders ? ` ${innLeaders}.` : '';
+
+    if (tied.length > 1) {
+      const names = tied.map((b) => b.name).join(' and ');
+      return {
+        matched: true,
+        answer: `${names} are tied as top scorers in the match with ${topRuns} runs.${leaderSentence}`,
+      };
+    }
+
+    const top = list[0];
     return {
       matched: true,
-      answer: `${top.name} is the top scorer in innings ${currentInn.innings} with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).`,
+      answer: `${top.name} is the top scorer in the match with ${top.runs} runs off ${top.balls} balls (${top.fours} fours, ${top.sixes} sixes).${leaderSentence}`,
     };
   }
 
   if (/\b(run\s*rate|rr|scoring\s*rate)\b/i.test(q)) {
     return {
       matched: true,
-      answer: `The current run rate in innings ${currentInn.innings} is ${currentInn.runRate} (${currentInn.runs}/${currentInn.wickets} in ${currentInn.overs} overs).`,
+      answer: `The run rate in innings ${currentInn.innings} is ${currentInn.runRate} (${currentInn.runs}/${currentInn.wickets} in ${currentInn.overs} overs).`,
     };
   }
 
-  if (/\b(wicket|bowler|most\s*wickets|top\s*bowler)\b/i.test(q)) {
-    const topBowler = currentInn.wicketsByBowler[0];
-    if (!topBowler) {
+  // Wickets / best bowler: match-wide by default, or specific innings if explicitly requested
+  if (/\b(wicket|bowler|most\s*wickets|top\s*bowler|best\s*bowler)\b/i.test(q)) {
+    if (explicitInn) {
+      const list = currentInn.wicketsByBowler;
+      if (list.length === 0) {
+        return {
+          matched: true,
+          answer: `${currentInn.wickets} wickets have fallen in innings ${explicitInn}.`,
+        };
+      }
+      const topW = list[0].wickets;
+      const tied = list.filter((b) => b.wickets === topW && topW > 0);
+      if (tied.length > 1) {
+        const names = tied.map((b) => `${b.name} (${b.wickets}/${b.runs})`).join(' and ');
+        return {
+          matched: true,
+          answer: `${currentInn.wickets} wickets have fallen in innings ${explicitInn}. Leading bowlers: ${names}.`,
+        };
+      }
+      const topBowler = list[0];
       return {
         matched: true,
-        answer: `${currentInn.wickets} wickets have fallen in innings ${currentInn.innings}.`,
+        answer: `${currentInn.wickets} wickets have fallen in innings ${explicitInn}. Leading bowler: ${topBowler.name} (${topBowler.wickets} wickets for ${topBowler.runs} runs in ${topBowler.overs} overs).`,
       };
     }
+
+    const list = stats.matchWicketsByBowler;
+    if (list.length === 0) {
+      return {
+        matched: true,
+        answer: `${stats.totalWickets} wickets have fallen in the match.`,
+      };
+    }
+    const topW = list[0].wickets;
+    const tied = list.filter((b) => b.wickets === topW && topW > 0);
+    if (tied.length > 1) {
+      const names = tied.map((b) => `${b.name} (${b.wickets}/${b.runs})`).join(' and ');
+      return {
+        matched: true,
+        answer: `${stats.totalWickets} wickets have fallen in the match. Leading bowlers: ${names}.`,
+      };
+    }
+    const topBowler = list[0];
     return {
       matched: true,
-      answer: `${currentInn.wickets} wickets have fallen in innings ${currentInn.innings}. Leading bowler: ${topBowler.name} (${topBowler.wickets} wickets for ${topBowler.runs} runs in ${topBowler.overs} overs).`,
+      answer: `${stats.totalWickets} wickets have fallen in the match. Leading bowler: ${topBowler.name} (${topBowler.wickets} wickets for ${topBowler.runs} runs in ${topBowler.overs} overs).`,
     };
   }
 
@@ -264,10 +377,36 @@ export function deterministicAskAnswer(
     };
   }
 
-  if (/\b(partnership|extras|boundar|fours|sixes)\b/i.test(q)) {
+  if (/\b(most\s*sixes)\b/i.test(q) && !explicitInn) {
+    const bySixes = [...stats.matchTopScorers].sort((a, b) => b.sixes - a.sixes || b.runs - a.runs);
+    if (bySixes.length > 0 && bySixes[0].sixes > 0) {
+      const maxSixes = bySixes[0].sixes;
+      const tied = bySixes.filter((b) => b.sixes === maxSixes);
+      const names = tied.map((b) => b.name).join(' and ');
+      return {
+        matched: true,
+        answer: `${names} hit the most sixes in the match with ${maxSixes} sixes (${stats.totalSixes} total sixes in the match).`,
+      };
+    }
+  }
+
+  if (/\b(highest\s*partnership)\b/i.test(q) && !explicitInn) {
     return {
       matched: true,
-      answer: `Innings ${currentInn.innings}: ${currentInn.fours} fours, ${currentInn.sixes} sixes, ${currentInn.extras} extras, current partnership ${currentInn.currentPartnershipRuns} runs.`,
+      answer: `The highest partnership in the match is ${stats.highestPartnership.runs} runs (in innings ${stats.highestPartnership.innings}).`,
+    };
+  }
+
+  if (/\b(partnership|extras|boundar|fours|sixes)\b/i.test(q)) {
+    if (explicitInn) {
+      return {
+        matched: true,
+        answer: `Innings ${currentInn.innings}: ${currentInn.fours} fours, ${currentInn.sixes} sixes, ${currentInn.extras} extras, current partnership ${currentInn.currentPartnershipRuns} runs.`,
+      };
+    }
+    return {
+      matched: true,
+      answer: `Match totals: ${stats.totalFours} fours, ${stats.totalSixes} sixes, ${stats.totalExtras} extras, highest partnership ${stats.highestPartnership.runs} runs.`,
     };
   }
 

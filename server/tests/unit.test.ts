@@ -6,7 +6,13 @@ import {
   scorePredictionBucket,
 } from '../src/scoring.js';
 import { SlidingWindowRateLimiter } from '../src/rateLimit.js';
-import { verifyNumbersGrounded } from '../src/llm.js';
+import {
+  deterministicAskAnswer,
+  generateBallCommentary,
+  isGeminiCircuitOpen,
+  resetGeminiCircuitBreaker,
+  verifyNumbersGrounded,
+} from '../src/llm.js';
 import { isLocallyBlocked, sanitizeChatText } from '../src/moderation.js';
 import type { Ball, Match } from '../src/types.js';
 
@@ -140,5 +146,112 @@ describe('moderation & grounding', () => {
     const stats = computeMatchStats(match, [makeBall({ seq: 1, runs_bat: 4 })]);
     expect(verifyNumbersGrounded('Score is 4/0 in 0.1 overs.', stats)).toBe(true);
     expect(verifyNumbersGrounded('Score is 199/2 in 15.0 overs.', stats)).toBe(false);
+  });
+});
+
+describe('commentary watcher gating & circuit breaker', () => {
+  it('skips Gemini and returns template mode when no watchers are connected', async () => {
+    resetGeminiCircuitBreaker();
+    const ball = makeBall({ seq: 1, runs_bat: 6 });
+    const res = await generateBallCommentary(
+      'fake-key',
+      ball,
+      { runs: 6, wickets: 0, overs: '0.1', innings: 1 },
+      false
+    );
+    expect(res.mode).toBe('template');
+    expect(res.text).toContain('SIX!');
+  });
+
+  it('opens circuit breaker for 60s after a 429 response', async () => {
+    resetGeminiCircuitBreaker();
+    const origFetch = globalThis.fetch;
+    let fetchCount = 0;
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response('rate limited', { status: 429 });
+    }) as typeof fetch;
+
+    try {
+      const ball = makeBall({ seq: 1, runs_bat: 4 });
+      const r1 = await generateBallCommentary(
+        'fake-key',
+        ball,
+        { runs: 4, wickets: 0, overs: '0.1', innings: 1 },
+        true
+      );
+      expect(r1.mode).toBe('template');
+      expect(isGeminiCircuitOpen()).toBe(true);
+      expect(fetchCount).toBe(1);
+
+      // Next call should not hit fetch at all while circuit is open
+      const r2 = await generateBallCommentary(
+        'fake-key',
+        ball,
+        { runs: 4, wickets: 0, overs: '0.1', innings: 1 },
+        true
+      );
+      expect(r2.mode).toBe('template');
+      expect(fetchCount).toBe(1);
+    } finally {
+      globalThis.fetch = origFetch;
+      resetGeminiCircuitBreaker();
+    }
+  });
+});
+
+describe('match-wide deterministic Ask handlers', () => {
+  const baseMatch: Match = {
+    id: 'demo',
+    title: 'A vs B',
+    team_a: 'A',
+    team_b: 'B',
+    overs_per_innings: 20,
+    status: 'live',
+    current_innings: 2,
+    generation: 1,
+    next_seq: 10,
+    target_runs: 62,
+    created_at: new Date().toISOString(),
+  };
+
+  it('answers top scorer across both innings and supports explicit innings override', () => {
+    const balls: Ball[] = [
+      makeBall({ seq: 1, innings: 1, batter: 'H. Pandya', bowler: 'M. Siraj', runs_bat: 6 }),
+      makeBall({ seq: 2, innings: 1, batter: 'H. Pandya', bowler: 'M. Siraj', runs_bat: 6 }),
+      makeBall({ seq: 3, innings: 1, batter: 'R. Sharma', bowler: 'M. Siraj', runs_bat: 4, wicket: true, player_out: 'R. Sharma' }),
+      makeBall({ seq: 4, innings: 2, batter: 'F. du Plessis', bowler: 'J. Bumrah', runs_bat: 4 }),
+      makeBall({ seq: 5, innings: 2, batter: 'F. du Plessis', bowler: 'J. Bumrah', runs_bat: 4 }),
+    ];
+    const stats = computeMatchStats(baseMatch, balls);
+
+    const matchWide = deterministicAskAnswer('Who is the top scorer?', stats);
+    expect(matchWide.answer).toContain('H. Pandya is the top scorer in the match with 12 runs');
+    expect(matchWide.answer).toContain('Innings 1: H. Pandya 12*');
+    expect(matchWide.answer).toContain('Innings 2: F. du Plessis 8*');
+    expect(verifyNumbersGrounded(matchWide.answer, stats)).toBe(true);
+
+    const inn2 = deterministicAskAnswer('Who is the top scorer in the second innings?', stats);
+    expect(inn2.answer).toContain('F. du Plessis is the top scorer in innings 2 with 8 runs');
+    expect(verifyNumbersGrounded(inn2.answer, stats)).toBe(true);
+
+    const chasing = deterministicAskAnswer('Who is the leading scorer for the chasing side?', stats);
+    expect(chasing.answer).toContain('F. du Plessis');
+  });
+
+  it('handles ties and sums runs when a batter appears in both innings', () => {
+    const balls: Ball[] = [
+      makeBall({ seq: 1, innings: 1, batter: 'S. Yadav', bowler: 'M. Siraj', runs_bat: 6 }),
+      makeBall({ seq: 2, innings: 1, batter: 'R. Sharma', bowler: 'M. Siraj', runs_bat: 6 }),
+      makeBall({ seq: 3, innings: 1, batter: 'R. Sharma', bowler: 'M. Siraj', runs_bat: 4 }),
+      // S. Yadav also bats in innings 2 (4 runs -> total 10, tied with R. Sharma's 10)
+      makeBall({ seq: 4, innings: 2, batter: 'S. Yadav', bowler: 'J. Bumrah', runs_bat: 4 }),
+    ];
+    const stats = computeMatchStats(baseMatch, balls);
+    const ans = deterministicAskAnswer('Who is the top scorer?', stats);
+    expect(ans.answer).toContain('tied as top scorers in the match with 10 runs');
+    expect(ans.answer).toContain('R. Sharma');
+    expect(ans.answer).toContain('S. Yadav');
+    expect(verifyNumbersGrounded(ans.answer, stats)).toBe(true);
   });
 });

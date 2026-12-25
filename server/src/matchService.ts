@@ -33,6 +33,8 @@ export interface NewBallInput {
   legal: boolean;
 }
 
+let lastCommentaryMode: 'ai' | 'template' | null = null;
+
 export async function ensureDemoMatch(db: Database): Promise<void> {
   const existing = await db.query<{ id: string }>(
     "SELECT id FROM matches WHERE id = 'demo'"
@@ -293,15 +295,29 @@ export async function recordBallAndBroadcast(
     }
   }
 
-  // 4. Async AI commentary (never blocks live feed)
+  // 4. Async AI commentary (never blocks live feed; skipped when no WS watchers)
   void (async () => {
     try {
-      const text = await generateBallCommentary(config.geminiApiKey, ball, {
-        runs: score.runs,
-        wickets: score.wickets,
-        overs: score.overs,
-        innings: ball.innings,
-      });
+      const watchers = await wsHub.hasWatchers(input.matchId);
+      const { text, mode } = await generateBallCommentary(
+        config.geminiApiKey,
+        ball,
+        {
+          runs: score.runs,
+          wickets: score.wickets,
+          overs: score.overs,
+          innings: ball.innings,
+        },
+        watchers
+      );
+      if (mode !== lastCommentaryMode) {
+        lastCommentaryMode = mode;
+        logger.info('Commentary mode switched', {
+          matchId: input.matchId,
+          mode,
+          watchers,
+        });
+      }
       await db.query('UPDATE balls SET commentary = $1 WHERE id = $2', [text, ball.id]);
       await wsHub.broadcast(input.matchId, {
         type: 'commentary',

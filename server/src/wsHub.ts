@@ -18,6 +18,7 @@ interface ClientState {
 export interface WsHub {
   broadcast(matchId: string, message: WsMessage): Promise<void>;
   getClientCount(matchId?: string): number;
+  hasWatchers(matchId: string): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -51,11 +52,18 @@ export function mapBallRow(row: Record<string, unknown>): Ball {
 export function createWsHub(
   httpServer: HttpServer,
   db: Database,
-  pubsub: PubSubBus
+  pubsub: PubSubBus,
+  instanceId = 'default'
 ): WsHub {
   const wss = new WebSocketServer({ noServer: true });
   const matchClients = new Map<string, Set<ClientState>>();
   const matchUnsubs = new Map<string, () => void>();
+  const PRESENCE_TTL_MS = 15_000;
+
+  function syncPresence(matchId: string) {
+    const count = matchClients.get(matchId)?.size || 0;
+    void pubsub.setPresence(matchId, instanceId, count, PRESENCE_TTL_MS).catch(() => {});
+  }
 
   function deliverToClient(client: ClientState, message: WsMessage) {
     if (client.ws.readyState !== WebSocket.OPEN) return;
@@ -86,6 +94,7 @@ export function createWsHub(
     const set = matchClients.get(client.matchId);
     if (!set) return;
     set.delete(client);
+    syncPresence(client.matchId);
     if (set.size === 0) {
       matchClients.delete(client.matchId);
       const unsub = matchUnsubs.get(client.matchId);
@@ -144,6 +153,7 @@ export function createWsHub(
     }
     set.add(client);
     ensureSubscribed(matchId);
+    syncPresence(matchId);
 
     ws.on('pong', () => {
       client.isAlive = true;
@@ -203,6 +213,13 @@ export function createWsHub(
   }, 30_000);
   heartbeat.unref();
 
+  const presenceRefresh = setInterval(() => {
+    for (const matchId of matchClients.keys()) {
+      syncPresence(matchId);
+    }
+  }, 5_000);
+  presenceRefresh.unref();
+
   return {
     async broadcast(matchId: string, message: WsMessage) {
       await pubsub.publish(matchId, message);
@@ -217,8 +234,19 @@ export function createWsHub(
       }
       return total;
     },
+    async hasWatchers(matchId: string) {
+      if ((matchClients.get(matchId)?.size || 0) > 0) {
+        return true;
+      }
+      try {
+        return (await pubsub.getTotalClients(matchId)) > 0;
+      } catch {
+        return false;
+      }
+    },
     async close() {
       clearInterval(heartbeat);
+      clearInterval(presenceRefresh);
       for (const unsub of matchUnsubs.values()) {
         unsub();
       }

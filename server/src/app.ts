@@ -112,7 +112,7 @@ export async function createApp(
   const pubsub = await createPubSubBus(config.redisUrl);
   const app = express();
   const server = http.createServer(app);
-  const wsHub = createWsHub(server, db, pubsub);
+  const wsHub = createWsHub(server, db, pubsub, config.instanceId);
   const pushService = createPushService(db, config);
   const simulator = createSimulator(db, pubsub, wsHub, pushService, config);
   const rateLimiter = new SlidingWindowRateLimiter(5, 10_000);

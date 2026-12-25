@@ -157,6 +157,13 @@ export interface CompactMatchStats {
   status: string;
   currentInnings: number;
   targetRuns: number | null;
+  totalWickets: number;
+  totalFours: number;
+  totalSixes: number;
+  totalExtras: number;
+  highestPartnership: { innings: number; runs: number };
+  matchTopScorers: Array<{ name: string; runs: number; balls: number; fours: number; sixes: number; out: boolean }>;
+  matchWicketsByBowler: Array<{ name: string; wickets: number; runs: number; overs: string; economy: number }>;
   innings: Array<{
     innings: number;
     runs: number;
@@ -170,6 +177,7 @@ export interface CompactMatchStats {
     wicketsByBowler: Array<{ name: string; wickets: number; runs: number; overs: string; economy: number }>;
     overByOverRuns: Record<number, number>;
     currentPartnershipRuns: number;
+    highestPartnershipRuns: number;
   }>;
 }
 
@@ -179,23 +187,76 @@ export function computeMatchStats(match: Match, balls: Ball[]): CompactMatchStat
     inningsNumbers.push(match.current_innings || 1);
   }
 
+  const aggBatters = new Map<string, { name: string; runs: number; balls: number; fours: number; sixes: number; out: boolean }>();
+  const aggBowlers = new Map<string, { name: string; wickets: number; runs: number; legalBalls: number }>();
+
+  let totalWickets = 0;
+  let totalFours = 0;
+  let totalSixes = 0;
+  let totalExtras = 0;
+  let highestPartnership = { innings: inningsNumbers[0], runs: 0 };
+
   const inningsStats = inningsNumbers.map((inn) => {
     const innBalls = balls.filter((b) => b.innings === inn);
     const score = computeScore(innBalls, inn);
 
-    // Current partnership: runs since last wicket
-    let lastWicketIdx = -1;
-    for (let i = innBalls.length - 1; i >= 0; i--) {
-      if (innBalls[i].wicket) {
-        lastWicketIdx = i;
-        break;
+    totalWickets += score.wickets;
+    totalFours += score.fours;
+    totalSixes += score.sixes;
+    totalExtras += score.extras;
+
+    // Partnerships (current + highest in this innings)
+    let pRuns = 0;
+    let maxPRuns = 0;
+    for (const b of innBalls) {
+      pRuns += b.runs_bat + b.extras;
+      if (pRuns > maxPRuns) maxPRuns = pRuns;
+      if (b.wicket) {
+        pRuns = 0;
       }
     }
-    const partnershipBalls = innBalls.slice(lastWicketIdx + 1);
-    const currentPartnershipRuns = partnershipBalls.reduce(
-      (sum, b) => sum + b.runs_bat + b.extras,
-      0
-    );
+    const currentPartnershipRuns = pRuns;
+    if (maxPRuns >= highestPartnership.runs) {
+      highestPartnership = { innings: inn, runs: maxPRuns };
+    }
+
+    // Aggregate batters across innings
+    for (const b of score.batters) {
+      const prev = aggBatters.get(b.name);
+      if (!prev) {
+        aggBatters.set(b.name, {
+          name: b.name,
+          runs: b.runs,
+          balls: b.balls,
+          fours: b.fours,
+          sixes: b.sixes,
+          out: b.out,
+        });
+      } else {
+        prev.runs += b.runs;
+        prev.balls += b.balls;
+        prev.fours += b.fours;
+        prev.sixes += b.sixes;
+        prev.out = b.out;
+      }
+    }
+
+    // Aggregate bowlers across innings
+    for (const bw of score.bowlers) {
+      const prev = aggBowlers.get(bw.name);
+      if (!prev) {
+        aggBowlers.set(bw.name, {
+          name: bw.name,
+          wickets: bw.wickets,
+          runs: bw.runs,
+          legalBalls: bw.legalBalls,
+        });
+      } else {
+        prev.wickets += bw.wickets;
+        prev.runs += bw.runs;
+        prev.legalBalls += bw.legalBalls;
+      }
+    }
 
     const topScorers = [...score.batters]
       .sort((a, b) => b.runs - a.runs || a.balls - b.balls)
@@ -233,8 +294,24 @@ export function computeMatchStats(match: Match, balls: Ball[]): CompactMatchStat
       wicketsByBowler,
       overByOverRuns: score.overRuns,
       currentPartnershipRuns,
+      highestPartnershipRuns: maxPRuns,
     };
   });
+
+  const matchTopScorers = Array.from(aggBatters.values())
+    .sort((a, b) => b.runs - a.runs || a.balls - b.balls)
+    .slice(0, 8);
+
+  const matchWicketsByBowler = Array.from(aggBowlers.values())
+    .sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)
+    .slice(0, 8)
+    .map((bw) => ({
+      name: bw.name,
+      wickets: bw.wickets,
+      runs: bw.runs,
+      overs: formatOvers(bw.legalBalls),
+      economy: bw.legalBalls > 0 ? Number((bw.runs / (bw.legalBalls / 6)).toFixed(2)) : 0,
+    }));
 
   return {
     matchId: match.id,
@@ -244,6 +321,13 @@ export function computeMatchStats(match: Match, balls: Ball[]): CompactMatchStat
     status: match.status,
     currentInnings: match.current_innings,
     targetRuns: match.target_runs,
+    totalWickets,
+    totalFours,
+    totalSixes,
+    totalExtras,
+    highestPartnership,
+    matchTopScorers,
+    matchWicketsByBowler,
     innings: inningsStats,
   };
 }

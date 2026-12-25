@@ -8,6 +8,8 @@ export interface PubSubBus {
   subscribe(matchId: string, handler: (message: WsMessage) => void): () => void;
   acquireLock(key: string, ownerId: string, ttlMs: number): Promise<boolean>;
   renewLock(key: string, ownerId: string, ttlMs: number): Promise<boolean>;
+  setPresence(matchId: string, instanceId: string, count: number, ttlMs: number): Promise<void>;
+  getTotalClients(matchId: string): Promise<number>;
   close(): Promise<void>;
   hasRedis: boolean;
 }
@@ -17,6 +19,7 @@ export async function createPubSubBus(redisUrl?: string): Promise<PubSubBus> {
     const emitter = new EventEmitter();
     emitter.setMaxListeners(1000);
     const localLocks = new Map<string, { owner: string; expiresAt: number }>();
+    const localPresence = new Map<string, Map<string, { count: number; expiresAt: number }>>();
     logger.info('PubSub running in single-instance in-memory mode (no REDIS_URL)');
 
     return {
@@ -46,6 +49,32 @@ export async function createPubSubBus(redisUrl?: string): Promise<PubSubBus> {
           return true;
         }
         return false;
+      },
+      async setPresence(matchId: string, instanceId: string, count: number, ttlMs: number) {
+        let map = localPresence.get(matchId);
+        if (!map) {
+          map = new Map();
+          localPresence.set(matchId, map);
+        }
+        if (count <= 0) {
+          map.delete(instanceId);
+        } else {
+          map.set(instanceId, { count, expiresAt: Date.now() + ttlMs });
+        }
+      },
+      async getTotalClients(matchId: string) {
+        const map = localPresence.get(matchId);
+        if (!map) return 0;
+        const now = Date.now();
+        let total = 0;
+        for (const [inst, entry] of map.entries()) {
+          if (entry.expiresAt <= now) {
+            map.delete(inst);
+          } else {
+            total += entry.count;
+          }
+        }
+        return total;
       },
       async close() {
         emitter.removeAllListeners();
@@ -122,6 +151,20 @@ export async function createPubSubBus(redisUrl?: string): Promise<PubSubBus> {
       `;
       const res = await pub.eval(script, 1, key, ownerId, String(ttlMs));
       return Number(res) === 1;
+    },
+    async setPresence(matchId: string, instanceId: string, count: number, ttlMs: number) {
+      const key = `match:${matchId}:clients:${instanceId}`;
+      if (count <= 0) {
+        await pub.del(key);
+      } else {
+        await pub.set(key, String(count), 'PX', ttlMs);
+      }
+    },
+    async getTotalClients(matchId: string) {
+      const keys = await pub.keys(`match:${matchId}:clients:*`);
+      if (keys.length === 0) return 0;
+      const values = await pub.mget(...keys);
+      return values.reduce((sum, v) => sum + (v ? Number(v) || 0 : 0), 0);
     },
     async close() {
       await Promise.all([pub.quit(), sub.quit()]);
